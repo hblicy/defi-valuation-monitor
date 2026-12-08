@@ -1,0 +1,4 @@
+__pycache__/
+*.tmp
+data/cache.json
+data/cache-v2.json
