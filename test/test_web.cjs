@@ -220,3 +220,25 @@ test("overview distinguishes ETH fee burns from LDO buybacks and missing data", 
     assert.equal(ldo.includes("回购额高于同期 DAO 收入"), payout > 1);
   }
 });
+
+test("overview orders coins by circulating market cap and reorders on refresh", async () => {
+  const data = snapshot([]);
+  data.assets = {
+    ldo: {symbol: "LDO", latest: {365: null}, quote: {price: 1, cap: 0}},
+    pendle: {symbol: "PENDLE", latest: {365: {...summary, cap: 165e6}}},
+    bnb: {symbol: "BNB", latest: {365: {...summary, cap: 58e9}}, quote: {cap: 1}},
+    eth: {symbol: "ETH", latest: {365: null}, quote: {price: 3000, cap: 355e9}},
+    hype: {symbol: "HYPE", latest: {365: {...summary, cap: 14e9}}},
+  };
+  const app = await launch("", (_url, {method}) => ({json: async () => {
+    if (method === "POST") {
+      return {...data, assets: {...data.assets, ldo: {...data.assets.ldo, quote: {price: 20, cap: 20e9}}}};
+    }
+    return data;
+  }}));
+  const order = () => [...app.page.innerHTML.matchAll(/<tr class="([a-z]+)">/g)].map(match => match[1]);
+  assert.deepEqual(order(), ["eth", "bnb", "hype", "pendle", "ldo"]);
+  assert.match(app.page.innerHTML, /<th[^>]+aria-sort="descending"[^>]*>价格 \/ 市值/);
+  await app.refresh();
+  assert.deepEqual(order(), ["eth", "bnb", "ldo", "hype", "pendle"]);
+});

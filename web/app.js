@@ -161,8 +161,17 @@
     </tr>`;
   }
 
+  function circulatingCap(asset) {
+    const summary = asset.latest[range];
+    const cap = summary ? summary.cap : asset.quote?.cap;
+    return Number.isFinite(cap) && cap > 0 ? cap : 0;
+  }
+
   function overview() {
-    const rows = snapshot ? Object.entries(snapshot.assets).map(([id, asset]) => overviewRow(id, asset)).join("") : "";
+    const rows = Object.entries(snapshot?.assets ?? {})
+      .sort(([, left], [, right]) => circulatingCap(right) - circulatingCap(left))
+      .map(([id, asset]) => overviewRow(id, asset))
+      .join("");
     return `<div class="intro"><h1>协议估值总览</h1><p>市值、持有人回馈与历史估值分位。</p></div>
       <div class="toolbar">${segment("range", range, rankPeriods)}${statusMarkup()}</div>
       <p class="mobile-scroll">左右滑动查看完整数据</p>
@@ -170,7 +179,7 @@
         <h2 class="panel-title" id="grid-title">历史估值分位</h2>
         <div class="table-scroll" tabindex="0" role="region" aria-label="协议估值数据">
           <table><thead><tr>
-            <th scope="col">币种</th><th scope="col">价格 / 市值</th><th scope="col">流通估值倍数</th>
+            <th scope="col">币种</th><th scope="col" aria-sort="descending">价格 / 市值 <span aria-hidden="true">↓</span></th><th scope="col">流通估值倍数</th>
             <th scope="col">估值分位</th><th scope="col">本周操作</th><th scope="col">P20 / P50 / P80</th>
             <th scope="col">年度估值分母</th><th scope="col">回馈率</th><th scope="col">数据日 UTC</th>
           </tr></thead><tbody>${rows || `<tr><td class="empty" colspan="9">${notice ? esc(notice) : waitText}</td></tr>`}</tbody></table>
