@@ -1,7 +1,7 @@
 import unittest
 from datetime import date, datetime, timedelta, timezone
 
-from valuation import mint_rows, series_market, series_revenue, summarize, weekly_signal
+from valuation import mint_rows, series_market, series_revenue, series_sky_buybacks, summarize, weekly_signal
 
 
 def history(start, pe_values):
@@ -13,15 +13,38 @@ def history(start, pe_values):
 
 
 class ValuationTest(unittest.TestCase):
-    def test_eth_uses_a_year_of_mainnet_fee_burns_without_a_payout_rate(self):
-        end = date(2026, 12, 7)
-        burned = {end - timedelta(days=i): 20 for i in range(365)}
-        burned[end] = 30
-        row, = mint_rows("eth", {end: (2, 73100)}, burned, dict.fromkeys(burned, 10), [(end, 2000)])
-        self.assertEqual(row["annual"], 7310)
-        self.assertEqual(row["pe"], 10)
-        self.assertIsNone(row["payout30"])
-        self.assertIsNone(row["payout365"])
+    def test_sky_buybacks_skip_invalid_rows_and_conflicting_daily_totals(self):
+        rows = [
+            {"date": "2026-12-01", "usds_amount": "10.25"},
+            {"date": "2026-12-01", "usds_amount": 10.25},
+            {"date": "2026-12-02", "usds_amount": "20"},
+            {"date": "2026-12-02", "usds_amount": "21"},
+            {"date": "2026-12-02", "usds_amount": "20"},
+            {"date": "2026-12-03", "usds_amount": "0"},
+            {"date": "2026-12-04", "usds_amount": ""},
+            {"date": "2026-12-04", "usds_amount": "11"},
+            {"date": "2026-12-05", "usds_amount": None},
+            {"date": "2026-12-06", "usds_amount": "-1"},
+            {"date": "2026-12-07", "usds_amount": "NaN"},
+            {"date": "2026-12-08", "usds_amount": True},
+            {"date": "2026-12-09", "usds_amount": float("inf")},
+            {"date": "2026-12-10T00:00:00Z", "usds_amount": "9"},
+            {"date": "20261211", "usds_amount": "9"},
+            {"date": "2026-02-30", "usds_amount": "9"},
+            {"usds_amount": "9"},
+            None,
+        ]
+        self.assertEqual(series_sky_buybacks({"success": True, "data": rows}), {
+            date(2026, 12, 1): 10.25, date(2026, 12, 3): 0, date(2026, 12, 4): 11,
+        })
+
+    def test_sky_buybacks_reject_failed_or_unusable_payloads(self):
+        for payload in (
+            {"success": False}, {"success": True, "data": []},
+            {"success": True, "data": [None]}, {"success": True, "data": {}}, [],
+        ):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                series_sky_buybacks(payload)
 
     def test_ldo_uses_signed_dao_revenue_and_independent_buybacks(self):
         end = date(2026, 12, 7)

@@ -11,17 +11,18 @@
   const quoteTime = new Intl.DateTimeFormat("zh-CN", {
     timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
   });
-  const burnAssets = new Set(["bnb", "eth"]);
+  const buybackAssets = new Set(["ldo", "sky", "jup"]);
+  const annualComparisonAssets = new Set(["aave", "sky", "jup"]);
   const chartLabels = {pe: "流通估值倍数", price: "价格", daily: "每日估值收入"};
-  if (burnAssets.has(assetId)) {
+  if (assetId === "bnb") {
     chartLabels.pe = "销毁价值倍数";
-    chartLabels.daily = assetId === "bnb" ? "每日 Gas 销毁" : "每日主网费用销毁";
+    chartLabels.daily = "每日 Gas 销毁";
   }
+  if (assetId === "sky" || assetId === "jup") chartLabels.daily = "每日实际回购额";
   const rankPeriods = [[365, "近一年"], [0, "全部"]];
   const chartPeriods = [[30, "30 日"], [90, "90 日"], [365, "一年"], [0, "全部"]];
   const dayMs = 86400000;
   const waitText = "正在读取估值数据…";
-  const buybacksAboveRevenue = "回购额高于同期 DAO 收入";
 
   let snapshot;
   let range = 365;
@@ -94,13 +95,24 @@
     return `<span class="tag ${summary.action}">${title}${summary.weight ? ` ${summary.weight}%` : ""}</span>`;
   }
 
+  function buybackNotice(id, summary) {
+    if (!buybackAssets.has(id)) return "";
+    const message = id === "ldo" ? "回购额高于同期 DAO 收入" : "回购额高于同期协议收入";
+    if (summary.payout365 > 1) {
+      const period = summary.payout30 > 1 ? "近 30 日和近 365 日" : "近 365 日";
+      return `${period}${message}`;
+    }
+    return summary.payout30 > 1 ? message : "";
+  }
+
   function payout(id, summary) {
-    if (burnAssets.has(id)) return "不适用";
-    const zeroPayout = id === "aave" || id === "ldo" ? "近 30 日无回购" : "近 30 日无回馈";
-    const type = id === "ldo" ? "回购率 · " : "";
-    const highBuybacks = id === "ldo" && (summary.payout30 > 1 || summary.payout365 > 1);
+    if (id === "bnb") return "不适用";
+    const tracksBuybacks = buybackAssets.has(id);
+    const zeroPayout = id === "aave" || tracksBuybacks ? "近 30 日无回购" : "近 30 日无回馈";
+    const type = tracksBuybacks ? "回购率 · " : "";
+    const notice = buybackNotice(id, summary);
     return `<strong>${pct(summary.payout30)}</strong>${summary.payout30 === 0 ? `<span class="tag pause">${zeroPayout}</span>` : ""}
-      <small>${type}一年 ${pct(summary.payout365)}</small>${highBuybacks ? `<small>${buybacksAboveRevenue}</small>` : ""}`;
+      <small>${type}一年 ${pct(summary.payout365)}</small>${notice ? `<small>${notice}</small>` : ""}`;
   }
 
   function secondsRemaining() {
@@ -145,7 +157,7 @@
       `—<small>${summary.samples ?? 0} 个有效日</small>`;
     const quoteNote = summary.quoteAt ? "报价" : "收盘";
     const quotedAt = dateTime(quoteTime, summary.quoteAt);
-    const burns = burnAssets.has(id);
+    const burns = id === "bnb";
     return `<tr class="${id}">
       <td>${link}</td>
       <td><strong class="value-main">${price(summary.price)}</strong><small>${money(summary.cap)} · 24h ${delta(summary.change24)}</small>
@@ -198,14 +210,14 @@
       <div class="intro"><div class="detail-title">${tokenMark(assetId, asset.symbol)}<h1>${esc(asset.symbol)} 估值</h1></div>
       <p>${esc(asset.name)} · ${esc(asset.basis)}</p></div>`;
     if (!summary) return `${heading}${controls}<p class="empty panel">暂无完整估值数据</p>`;
-    const burns = burnAssets.has(assetId);
+    const burns = assetId === "bnb";
     const sourcePath = `${burns ? "chain" : "protocol"}/${asset.slug}`;
     const chartPeriod = chartPeriods.find(([days]) => days === chartRange)[1];
     const rank = Number.isFinite(summary.rank) ? `${num(summary.rank, 1)}%` : "—";
-    const payoutLabel = assetId === "ldo" ? "回购率" : "回馈率";
-    const highBuybacks = assetId === "ldo" && summary.payout30 > 1;
-    const payoutNote = `近 30 日${payoutLabel} ${burns ? "不适用" : pct(summary.payout30)}${highBuybacks ? ` · ${buybacksAboveRevenue}` : ""}`;
-    const denominatorNote = assetId === "aave" ?
+    const payoutLabel = buybackAssets.has(assetId) ? "回购率" : "回馈率";
+    const buybackWarning = buybackNotice(assetId, summary);
+    const payoutNote = `近 30 日${payoutLabel} ${burns ? "不适用" : pct(summary.payout30)}${buybackWarning ? ` · ${buybackWarning}` : ""}`;
+    const denominatorNote = annualComparisonAssets.has(assetId) ?
       `90 日年化 ${money(summary.annual90)} · 30 日年化 ${money(summary.annual30)} · ${payoutNote}` : payoutNote;
     const closeNote = `收盘 ${pe(summary.closePe)}${burns ? "" : ` · FDV 倍数 ${pe(summary.fdvPe)}`}`;
     return `${heading}${controls}
@@ -229,6 +241,8 @@
       </section>
       <div class="detail-sources">
         <a href="https://defillama.com/${sourcePath}" target="_blank" rel="noopener">${esc(asset.symbol)} 数据 · DefiLlama</a>
+        ${assetId === "sky" ? '<a href="https://financial.skyeco.com/buybacks" target="_blank" rel="noopener">SKY 实际回购</a>' : ""}
+        ${assetId === "jup" ? '<a href="https://defillama.com/protocol/jupiter-aggregator" target="_blank" rel="noopener">JUP 实际回购</a>' : ""}
         ${assetId === "pendle" ? '<a href="https://docs.pendle.finance/pendle-v2/ProtocolMechanics/Mechanisms/sPENDLE" target="_blank" rel="noopener">sPENDLE 收益分配</a>' : ""}
       </div>`;
   }
@@ -357,7 +371,7 @@
 
   function download(asset) {
     const columns = ["date", "price", "cap", "pe", "annual", "daily", "payout30", "payout365"];
-    if (assetId === "aave") columns.push("annual30", "annual90");
+    if (annualComparisonAssets.has(assetId)) columns.push("annual30", "annual90");
     const rows = currentRows(asset);
     const content = [columns.join(","), ...rows.map(row => columns.map(key => row[key] ?? "").join(","))].join("\r\n");
     const url = URL.createObjectURL(new Blob(["\uFEFF", content], {type: "text/csv;charset=utf-8"}));

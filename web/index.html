@@ -24,12 +24,13 @@
     <details class="method">
       <summary>计算口径</summary>
       <div class="method-body">
-        <p>流通估值倍数等于流通市值除以年度估值分母。收盘取次日 00:00 UTC 的行情。盘中优先用 CoinGecko 实时流通市值，缺少有效市值时用收盘时的隐含流通供应量乘实时价格。适用标的的 FDV 倍数使用 CoinGecko 的完全稀释估值。BNB 和 ETH 展示流通市值对应的销毁价值倍数。</p>
+        <p>流通估值倍数等于流通市值除以年度估值分母。收盘取次日 00:00 UTC 的行情。盘中优先用 CoinGecko 实时流通市值，缺少有效市值时用收盘时的隐含流通供应量乘实时价格。适用标的的 FDV 倍数使用 CoinGecko 的完全稀释估值。BNB 展示流通市值对应的销毁价值倍数。</p>
         <p>HYPE、PENDLE 取近 365 日持有人收入。AAVE 取近 365 日 DAO 协议收入，详情列出 30 日和 90 日年化收入。UNI 从 2025-12-29 费用开关生效起，取连续 90 日持有人收入 × 365 / 90。<a href="https://gov.uniswap.org/t/executed-unification-proposal/25881" target="_blank" rel="noopener">一次性销毁 1 亿枚金库 UNI</a>是单独的治理事件，费用销毁序列仅计持续费用收入。</p>
-        <p>BNB 的销毁价值倍数使用最近四笔季度 Auto-Burn 和近 365 日 Gas 销毁。季度 Auto-Burn 按 BNBBurn 季度中位价折算为美元。ETH 取近 365 日以太坊主网基础费与 Blob 费的实际销毁额。BNB 和 ETH 的回馈率不适用。</p>
+        <p>BNB 的销毁价值倍数使用最近四笔季度 Auto-Burn 和近 365 日 Gas 销毁。季度 Auto-Burn 按 BNBBurn 季度中位价折算为美元。BNB 的回馈率不适用。</p>
         <p>LDO 取近 365 日 Lido DAO 回购前收入，保留扣除节点运营商分成与应付返利后的每日净额。回购率按实际 LDO 回购金额除以同期 DAO 回购前收入计算，集中回购时可能超过 100%。</p>
+        <p>SKY 和 JUP 取近 365 日实际回购金额，详情提供 30 日和 90 日年化回购额。SKY 按实际支付的 USDS 计入回购额，JUP 按 Jupiter Aggregator 记录的 Litterbox 回购计入；回购率按同期实际回购额除以整体协议收入计算。</p>
         <p>收入窗口按完整 UTC 自然日计算。缺失的日期可用同口径的缓存实测值补齐，缺少实测值时跳过该窗口。估值分位为所选区间内收盘倍数严格低于当前值的有效日占比。P20、P50、P80 使用收盘倍数线性插值。区间内至少 30 个有效日才显示分位、分位线和买卖信号。</p>
-        <p>回馈率等于持有人收入除以同期协议收入。主值取近 30 日，小字取近 365 日。有协议收入且近 30 日持有人收入为零时，AAVE 和 LDO 标记无回购，其余适用标的标记无回馈。</p>
+        <p>回馈率等于持有人收入除以同期协议收入。主值取近 30 日，小字取近 365 日。有协议收入且近 30 日回购额为零时，AAVE、LDO、SKY 和 JUP 标记无回购，其余适用标的标记无回馈。</p>
         <p>每周买入档位按固定周买入额计算，分位每 10 点一档，从低到高依次为 300%、200%、150%、125%、100%、75%、50%、25%。达到 P80、P85、P90、P95 时，卖出初始仓位的比例分别为 2%、3%、5%、8%。从 P80 及以上回落到 P70–P80 后，跌破 P70 前暂停买卖。</p>
       </div>
     </details>
@@ -37,6 +38,7 @@
       <span>数据源</span>
       <a href="https://www.coingecko.com/" target="_blank" rel="noopener">CoinGecko</a>
       <a href="https://defillama.com/" target="_blank" rel="noopener">DefiLlama</a>
+      <a href="https://financial.skyeco.com/buybacks" target="_blank" rel="noopener">Sky 回购</a>
       <a href="https://www.bnbchain.org/en/blog/tracking-bnb-burn" target="_blank" rel="noopener">BNB Chain</a>
       <span class="footer-note">供估值研究使用</span>
     </footer>

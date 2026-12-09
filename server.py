@@ -17,7 +17,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from valuation import ASSETS, BURN_ASSETS, DAY, HOLDER_BASIS, mint_rows, series_market, series_revenue, summarize, valid
+from valuation import (
+    ASSETS, DAY, HOLDER_BASIS, mint_rows, series_market, series_revenue, series_sky_buybacks, summarize, valid,
+)
 
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "web"
@@ -27,6 +29,7 @@ CACHE = BASE / "data" / "cache-v2.json"
 VALUATION_VERSION = 2
 GECKO = "https://api.coingecko.com/api/v3"
 LLAMA = "https://api.llama.fi/summary/fees"
+SKY_BUYBACK_HISTORY = "https://sky.data.blockanalitica.com/internal/buyback/historic/?days_ago=800"
 REFRESH_INTERVAL = 90
 GECKO_INTERVAL = 2
 BNB_BURN_WARNING_DAYS = 110
@@ -194,8 +197,11 @@ def refresh_snapshot(previous):
         )
         revenue_parser = partial(series_revenue, allow_negative=True) if key == "ldo" else series_revenue
         requests[f"{key}:revenue"] = (f"{LLAMA}/{slug}?dataType=dailyRevenue", revenue_parser)
-        if key not in BURN_ASSETS:
-            requests[f"{key}:holders"] = (f"{LLAMA}/{slug}?dataType=dailyHoldersRevenue", series_revenue)
+        if key == "sky":
+            requests[f"{key}:holders"] = (SKY_BUYBACK_HISTORY, series_sky_buybacks)
+        elif key != "bnb":
+            holder_slug = "jupiter-aggregator" if key == "jup" else slug
+            requests[f"{key}:holders"] = (f"{LLAMA}/{holder_slug}?dataType=dailyHoldersRevenue", series_revenue)
 
     def fetch(item):
         key, (url, parser) = item
@@ -229,8 +235,9 @@ def refresh_snapshot(previous):
         old_rows = old.get("history", [])
         legacy = old.get("valuationVersion") != VALUATION_VERSION
         history = {} if legacy else {row["date"]: row for row in old_rows}
-        market, revenue = (results.get(f"{key}:{name}") for name in ("market", "revenue"))
-        optional_holders = key in BURN_ASSETS or key in {"aave", "ldo"}
+        market = results.get(f"{key}:market")
+        revenue = results.get(f"{key}:revenue", {} if key in {"sky", "jup"} else None)
+        optional_holders = key in {"aave", "bnb", "ldo"}
         holders = results.get(f"{key}:holders", {} if optional_holders else None)
         if legacy and old_rows:
             # The close and circulating cap can be reused across valuation formulas.
@@ -301,7 +308,9 @@ def offline_valuations(snapshot):
 
 
 def public_snapshot(snapshot, offline_history=None):
-    assets, errors = {}, dict(snapshot.get("errors", {}))
+    assets = {}
+    errors = {source: reason for source, reason in snapshot.get("errors", {}).items()
+              if ":" not in source or source.split(":", 1)[0] in ASSETS}
     for key, (symbol, name, _, slug, basis) in ASSETS.items():
         data = snapshot.get("assets", {}).get(key, {})
         history, quote = data.get("history", []), data.get("quote")
@@ -316,7 +325,7 @@ def public_snapshot(snapshot, offline_history=None):
             "latest": {str(days): summarize(history, quote, days) for days in (365, 0)},
             "history": history, "quote": quote,
         }
-        if key in BURN_ASSETS:
+        if key == "bnb":
             for summary in assets[key]["latest"].values():
                 if summary:
                     summary["fdvPe"] = None
@@ -337,7 +346,7 @@ class Store:
         def priority(item):
             timestamp, snapshot = item
             valued = any(data.get("valuationVersion") == VALUATION_VERSION and data.get("history")
-                         for data in snapshot["assets"].values())
+                         for key, data in snapshot["assets"].items() if key in ASSETS)
             return valued, timestamp
 
         self.snapshot = max(snapshots, key=priority)[1] if snapshots else {"assets": {}, "errors": {}}

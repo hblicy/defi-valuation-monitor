@@ -239,33 +239,31 @@ class RefreshSnapshotTest(unittest.TestCase):
 
 
 class NewAssetsRefreshTest(unittest.TestCase):
-    def test_normal_refresh_uses_eth_burns_and_ldo_signed_revenue_and_buybacks(self):
+    def test_normal_refresh_uses_ldo_signed_revenue_and_buybacks(self):
         now = datetime(2026, 12, 9, tzinfo=timezone.utc)
         requested = []
 
         def fetch(url):
             requested.append(url)
             if "/coins/markets?" in url:
-                self.assertIn("ids=ethereum,lido-dao", url)
+                self.assertIn("ids=lido-dao", url)
                 return [{
-                    "id": gecko, "current_price": 2, "market_cap": 70000,
+                    "id": "lido-dao", "current_price": 2, "market_cap": 70000,
                     "fully_diluted_valuation": 80000, "last_updated": now.isoformat(),
                     "price_change_percentage_24h": 0,
-                } for gecko in ("ethereum", "lido-dao")]
+                }]
             if "/market_chart?" in url:
                 dates = [int((now - timedelta(days=i)).timestamp() * 1000) for i in range(34)]
                 return {"prices": [[day, 2] for day in dates], "market_caps": [[day, 70000] for day in dates]}
-            is_eth = "/ethereum?" in url
             is_buyback = "dataType=dailyHoldersRevenue" in url
-            self.assertTrue(is_eth or "/lido?" in url, url)
-            self.assertFalse(is_eth and is_buyback, url)
+            self.assertIn("/lido?", url)
             return {"totalDataChart": [
                 [int((now - timedelta(days=i)).timestamp()),
-                 (100 if i == 1 else 0) if is_buyback else (-50 if not is_eth and i == 1 else 20)]
+                 (100 if i == 1 else 0) if is_buyback else (-50 if i == 1 else 20)]
                 for i in range(1, 402)
             ]}
 
-        selected = {key: server.ASSETS[key] for key in ("eth", "ldo")}
+        selected = {"ldo": server.ASSETS["ldo"]}
         with patch.dict(server.ASSETS, selected, clear=True), patch("server.datetime", wraps=datetime) as clock:
             clock.now.return_value = now
             with patch("server.fetch_json", side_effect=fetch):
@@ -284,11 +282,7 @@ class NewAssetsRefreshTest(unittest.TestCase):
         self.assertTrue(updated)
         self.assertEqual(snapshot["errors"], {})
         self.assertTrue(any("/lido?dataType=dailyHoldersRevenue" in url for url in requested))
-        eth = public["assets"]["eth"]["latest"]["365"]
         ldo = public["assets"]["ldo"]["latest"]["365"]
-        self.assertEqual(eth["annual"], 7300)
-        self.assertIsNone(eth["payout30"])
-        self.assertIsNone(eth["fdvPe"])
         self.assertEqual(ldo["annual"], 7230)
         self.assertAlmostEqual(ldo["fdvPe"], 80000 / 7230)
         self.assertAlmostEqual(ldo["payout30"], 100 / 530)
@@ -316,6 +310,138 @@ class NewAssetsRefreshTest(unittest.TestCase):
         rebuilt, = server.offline_valuations(loaded)["ldo"]
         self.assertEqual(rebuilt["daily"], -50)
         self.assertEqual(rebuilt["annual"], 7230)
+
+    def sky_jup_upstream(self, url, now):
+        gecko_ids = ("sky", "jupiter-exchange-solana")
+
+        if "/coins/markets?" in url:
+            self.assertIn("ids=sky,jupiter-exchange-solana", url)
+            return [{
+                "id": gecko, "current_price": 2, "market_cap": 73000,
+                "fully_diluted_valuation": 90000, "last_updated": now.isoformat(),
+                "price_change_percentage_24h": 1,
+            } for gecko in gecko_ids]
+        if "/market_chart?" in url:
+            self.assertTrue(any(f"/{gecko}/" in url for gecko in gecko_ids))
+            stamps = [int((now - timedelta(days=i)).timestamp() * 1000) for i in range(32)]
+            return {"prices": [[stamp, 2] for stamp in stamps],
+                    "market_caps": [[stamp, 73000] for stamp in stamps]}
+        if "/buyback/historic/" in url:
+            return {"success": True, "data": [
+                {"date": (now.date() - timedelta(days=i)).isoformat(),
+                 "usds_amount": "20" if i <= 30 else "10",
+                 "sky_amount": "900", "sky_to_sky_stakers": "800"}
+                for i in range(401)
+            ]}
+        if "dataType=dailyHoldersRevenue" in url:
+            self.assertIn("/jupiter-aggregator?", url)
+            return {"totalDataChart": [
+                [int((now - timedelta(days=i)).timestamp()), 0 if i % 2 else 20]
+                for i in range(1, 401)
+            ]}
+        self.assertTrue(any(f"/{slug}?dataType=dailyRevenue" in url for slug in ("sky", "jupiter")))
+        return {"totalDataChart": [
+            [int((now - timedelta(days=i)).timestamp()), 50] for i in range(1, 401)
+        ]}
+
+    def test_sky_and_jup_use_actual_buybacks_for_all_valuation_windows(self):
+        now = datetime(2026, 12, 9, tzinfo=timezone.utc)
+        selected = {key: server.ASSETS[key] for key in ("sky", "jup")}
+
+        def fetch(url):
+            if "/buyback/historic/" in url:
+                self.assertIn("days_ago=800", url)
+            return self.sky_jup_upstream(url, now)
+
+        with (patch.dict(server.ASSETS, selected, clear=True), patch("server.datetime", wraps=datetime) as clock,
+              patch("server.fetch_json", side_effect=fetch) as upstream):
+            clock.now.return_value = now
+            snapshot, updated = server.refresh_snapshot({"assets": {}})
+            public = server.public_snapshot(snapshot)
+            self.assertEqual(upstream.call_count, 7)
+
+            def fetch_without_revenue(url):
+                if "dataType=dailyRevenue" in url:
+                    raise HTTPError(url, 503, "Service Unavailable", None, None)
+                return fetch(url)
+
+            upstream.side_effect = fetch_without_revenue
+            partial, _ = server.refresh_snapshot({"assets": {}})
+            with_missing_revenue = server.public_snapshot(partial)["assets"]
+
+        self.assertTrue(updated)
+        self.assertEqual(snapshot["errors"], {})
+        for key, annual, recent, quarter, rate in (
+            ("sky", 3950, 7300, 1200 * 365 / 90, 0.4),
+            ("jup", 3640, 3650, 3650, 0.2),
+        ):
+            with self.subTest(key=key):
+                latest = public["assets"][key]["latest"]["365"]
+                self.assertEqual(latest["date"], "2026-12-08")
+                self.assertEqual(latest["annual"], annual)
+                self.assertEqual(latest["annual30"], recent)
+                self.assertAlmostEqual(latest["annual90"], quarter)
+                self.assertAlmostEqual(latest["pe"], 73000 / annual)
+                self.assertAlmostEqual(latest["fdvPe"], 90000 / annual)
+                self.assertEqual(latest["payout30"], rate)
+                self.assertGreaterEqual(latest["samples"], 30)
+                self.assertIn(f"{key}:revenue", partial["errors"])
+                self.assertEqual(with_missing_revenue[key]["latest"]["365"]["annual"], annual)
+                self.assertIsNone(with_missing_revenue[key]["latest"]["365"]["payout30"])
+
+    def test_sky_backfills_bad_rows_and_preserves_a_confirmed_zero(self):
+        now = datetime(2026, 12, 9, tzinfo=timezone.utc)
+        selected = {key: server.ASSETS[key] for key in ("sky", "jup")}
+
+        def fetch(url):
+            return self.sky_jup_upstream(url, now)
+
+        def damaged_feed(url):
+            payload = fetch(url)
+            if "/buyback/historic/" in url:
+                today, latest, gap, zero, *older = payload["data"]
+                latest["usds_amount"] = "30"
+                gap["usds_amount"] = ""
+                zero["usds_amount"] = "0"
+                payload["data"] = [today, latest, gap, zero, *older]
+            return payload
+
+        with (patch.dict(server.ASSETS, selected, clear=True), patch("server.datetime", wraps=datetime) as clock,
+              patch("server.fetch_json", side_effect=fetch) as upstream):
+            clock.now.return_value = now
+            previous, _ = server.refresh_snapshot({"assets": {}})
+            upstream.side_effect = damaged_feed
+            updated, _ = server.refresh_snapshot(previous)
+
+        self.assertEqual(updated["errors"], {})
+        rows = {row["date"]: row for row in updated["assets"]["sky"]["history"]}
+        self.assertEqual(rows["2026-12-06"]["daily"], 0)
+        self.assertEqual(rows["2026-12-07"]["daily"], 20)
+        self.assertEqual(rows["2026-12-08"]["daily"], 30)
+        self.assertEqual(rows["2026-12-08"]["annual"], 3940)
+
+    def test_jup_warns_when_buybacks_are_more_than_two_days_behind(self):
+        now = datetime(2026, 12, 9, tzinfo=timezone.utc)
+        selected = {key: server.ASSETS[key] for key in ("sky", "jup")}
+
+        for lag in (2, 3):
+            with self.subTest(lag=lag):
+                def fetch(url):
+                    payload = self.sky_jup_upstream(url, now)
+                    if "/jupiter-aggregator?" in url:
+                        payload["totalDataChart"] = payload["totalDataChart"][lag - 1:]
+                    return payload
+
+                with (patch.dict(server.ASSETS, selected, clear=True), patch("server.datetime", wraps=datetime) as clock,
+                      patch("server.fetch_json", side_effect=fetch)):
+                    clock.now.return_value = now
+                    snapshot, _ = server.refresh_snapshot({"assets": {}})
+                    public = server.public_snapshot(snapshot)
+
+                self.assertEqual("jup:valuation" in public["errors"], lag > 2)
+                jup = public["assets"]["jup"]["latest"]["365"]
+                self.assertEqual(jup["date"], (now.date() - timedelta(days=lag)).isoformat())
+                self.assertLess(jup["annual"], 365 * 50)
 
 
 class FetchJsonTest(unittest.TestCase):
@@ -375,6 +501,10 @@ class StoreTest(unittest.TestCase):
                   "assets": {"aave": {"history": [row]}}}
         snapshots = {server.SEED: legacy, server.CACHE: current, server.LEGACY_CACHE: legacy}
         with patch("server.read_json", side_effect=snapshots.__getitem__):
+            self.assertEqual(server.Store().snapshot, current)
+            snapshots[server.LEGACY_CACHE] = {
+                **legacy, "assets": {**legacy["assets"], "eth": {"history": [row], "valuationVersion": 2}},
+            }
             self.assertEqual(server.Store().snapshot, current)
 
     def test_loads_freshest_seed_or_cache(self):
@@ -562,6 +692,23 @@ class HandlerTest(unittest.TestCase):
             self.assertIsNone(assets["bnb"]["latest"][span]["fdvPe"])
             self.assertEqual(assets["aave"]["latest"][span]["price"], 2)
             self.assertIsNone(assets["aave"]["latest"][span]["quoteAt"])
+
+    def test_removed_assets_are_excluded_from_cached_valuations_and_errors(self):
+        assets = self.snapshot["assets"]
+        retired = ("eth", "morpho", "pump")
+        assets.update({key: assets["aave"] for key in retired})
+        self.snapshot["errors"] = {
+            **{f"{key}:market": "rate limited" for key in retired},
+            "ldo:holders": "timeout", "quotes": "partial",
+        }
+
+        status, _, body = self.request("GET", "/api/valuation")
+
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(set(payload["assets"]), {"hype", "uni", "aave", "ldo", "sky", "jup", "bnb", "pendle"})
+        self.assertEqual(payload["errors"], {"ldo:holders": "timeout", "quotes": "partial"})
+        self.assertTrue(set(retired).issubset(assets))
 
     def test_cold_start_displays_rebuilt_seed_valuations_without_writing_a_cache(self):
         end = date(2026, 11, 22)

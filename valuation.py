@@ -5,16 +5,16 @@ from math import floor, isfinite
 DAY = timedelta(days=1)
 UNI_FEE_START = date(2025, 12, 29)
 MIN_RANK_SAMPLES = 30
-HOLDER_BASIS = {"hype", "uni", "pendle"}
-BURN_ASSETS = {"bnb", "eth"}
+HOLDER_BASIS = {"hype", "uni", "pendle", "sky", "jup"}
 ASSETS = {
     "hype": ("HYPE", "Hyperliquid", "hyperliquid", "hyperliquid", "365 日持有人收入"),
     "uni": ("UNI", "Uniswap", "uniswap", "uniswap", "90 日费用销毁年化"),
     "bnb": ("BNB", "BNB Chain", "binancecoin", "bsc", "最近四次 Auto-Burn + 365 日 Gas 销毁"),
     "aave": ("AAVE", "Aave", "aave", "aave", "365 日 DAO 协议收入"),
     "pendle": ("PENDLE", "Pendle Finance", "pendle", "pendle", "365 日持有人收入"),
-    "eth": ("ETH", "Ethereum", "ethereum", "ethereum", "365 日主网基础费与 Blob 费销毁"),
     "ldo": ("LDO", "Lido DAO", "lido-dao", "lido", "365 日 DAO 回购前收入"),
+    "sky": ("SKY", "Sky", "sky", "sky", "365 日实际回购额"),
+    "jup": ("JUP", "Jupiter", "jupiter-exchange-solana", "jupiter", "365 日实际回购额"),
 }
 
 
@@ -47,6 +47,37 @@ def series_revenue(payload, *, allow_negative=False):
         for stamp, value in chart
         if valid(value) and (allow_negative or value >= 0)
     }
+
+
+def series_sky_buybacks(payload):
+    if not isinstance(payload, dict) or payload.get("success") is not True:
+        raise ValueError("Sky 回购接口返回失败")
+    rows = payload.get("data")
+    if not isinstance(rows, list):
+        raise ValueError("Sky 回购日线格式无效")
+    totals = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        amount, raw_day = row.get("usds_amount"), row.get("date")
+        if isinstance(amount, bool) or not isinstance(amount, (str, int, float)) or not isinstance(raw_day, str):
+            continue
+        try:
+            day = date.fromisoformat(raw_day)
+            usd = float(amount)
+        except (ValueError, OverflowError):
+            continue
+        if day.isoformat() != raw_day or not valid(usd) or usd < 0:
+            continue
+        # Rows are whole-day totals. Let the cache fill conflicting dates.
+        if day in totals and totals[day] != usd:
+            totals[day] = None
+        else:
+            totals[day] = usd
+    result = {day: usd for day, usd in totals.items() if usd is not None}
+    if not result:
+        raise ValueError("Sky 回购接口没有有效日线")
+    return result
 
 
 def window_sum(series, end, size):
@@ -95,10 +126,10 @@ def mint_rows(asset, market, revenue, holders, burns):
             "annual": annual,
             "pe": cap / annual,
             "daily": basis.get(day),
-            "payout30": None if asset in BURN_ASSETS else payout_ratio(revenue, holders, day, 30),
-            "payout365": None if asset in BURN_ASSETS else payout_ratio(revenue, holders, day, 365),
+            "payout30": None if asset == "bnb" else payout_ratio(revenue, holders, day, 30),
+            "payout365": None if asset == "bnb" else payout_ratio(revenue, holders, day, 365),
         }
-        if asset == "aave":
+        if asset in {"aave", "sky", "jup"}:
             row["annual30"] = annualized(basis, day, 30)
             row["annual90"] = annualized(basis, day, 90)
         rows.append(row)

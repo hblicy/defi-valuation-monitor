@@ -68,7 +68,7 @@ async function launch(search, response, {blockedStorage = false} = {}) {
 }
 
 test("unknown and inherited asset names render a message and overview link", async () => {
-  for (const asset of ["constructor", "toString", "", "missing"]) {
+  for (const asset of ["constructor", "toString", "", "missing", "eth", "morpho", "pump"]) {
     const {page} = await launch(`?asset=${asset}`, () => ({json: async () => snapshot([])}));
     assert.match(page.innerHTML, /未知币种/);
     assert.match(page.innerHTML, /href="\/pe-list\.html">‹ 返回总览/);
@@ -158,6 +158,26 @@ test("AAVE CSV includes its 30-day and 90-day annualized revenue", async () => {
   assert.match(csv, /231680000,123600000/);
 });
 
+test("SKY and JUP show both valuation multiples and export the buyback windows", async () => {
+  for (const asset of ["sky", "jup"]) {
+    const data = snapshot([]);
+    const row = {...summary, pe: 10, fdvPe: 20, annual30: 25e6, annual90: 30e6, payout30: 0.5};
+    data.assets = {[asset]: {symbol: asset.toUpperCase(), slug: asset, basis: "365 日实际回购额",
+      latest: {365: row}, history: [row]}};
+    const {page} = await launch("", () => ({json: async () => data}));
+    assert.match(page.innerHTML, /10\.00×/);
+    assert.match(page.innerHTML, /FDV 20\.00×/);
+    const detail = await launch(`?asset=${asset}`, () => ({json: async () => data}));
+    assert.match(detail.page.innerHTML, /30 日年化.*25\.00M/);
+    assert.match(detail.page.innerHTML, /90 日年化.*30\.00M/);
+    assert.match(detail.page.innerHTML, /近 30 日回购率 50\.0%/);
+    detail.click("data-csv", "");
+    const csv = await detail.downloaded[0].text();
+    assert.match(csv, /payout365,annual30,annual90/);
+    assert.match(csv, /25000000,30000000/);
+  }
+});
+
 test("zero non-AAVE payouts are marked and small positive payouts stay distinguishable", async () => {
   const data = snapshot([]);
   data.assets = {
@@ -170,6 +190,22 @@ test("zero non-AAVE payouts are marked and small positive payouts stay distingui
   assert.doesNotMatch(page.innerHTML, /近 30 日无回购/);
 });
 
+test("SKY and JUP explain buybacks above revenue in both displayed windows", async () => {
+  for (const [asset, payout30, payout365, notice] of [
+    ["sky", 1.25, 1, /回购额高于同期协议收入/],
+    ["jup", 1, 1.3, /近 365 日回购额高于同期协议收入/],
+    ["jup", 1.25, 1.3, /近 30 日和近 365 日回购额高于同期协议收入/],
+  ]) {
+    const data = snapshot([]);
+    const row = {...summary, payout30, payout365};
+    data.assets = {[asset]: {symbol: asset.toUpperCase(), slug: asset, latest: {365: row}, history: [row]}};
+    for (const query of ["", `?asset=${asset}`]) {
+      const {page} = await launch(query, () => ({json: async () => data}));
+      assert.match(page.innerHTML, notice);
+    }
+  }
+});
+
 test("the quote-only row formats a nonpositive circulating cap as missing", async () => {
   const data = snapshot([]);
   data.assets = {uni: {symbol: "UNI", quote: {price: 3.91, cap: 0}, latest: {365: null}}};
@@ -179,13 +215,11 @@ test("the quote-only row formats a nonpositive circulating cap as missing", asyn
   assert.doesNotMatch(page.innerHTML, /\$0\.00/);
 });
 
-test("ETH shows a chain burn multiple and links to the chain data", async () => {
-  const data = snapshot([]);
-  data.assets = {eth: {symbol: "ETH", slug: "ethereum", latest: {365: summary},
-    history: [{date: summary.date, pe: 200}]}};
-  const {page} = await launch("?asset=eth", () => ({json: async () => data}));
+test("BNB shows a chain burn multiple and links to the chain data", async () => {
+  const data = snapshot([{date: summary.date, pe: 200}]);
+  const {page} = await launch("?asset=bnb", () => ({json: async () => data}));
   assert.match(page.innerHTML, /销毁价值倍数/);
-  assert.match(page.innerHTML, /defillama\.com\/chain\/ethereum/);
+  assert.match(page.innerHTML, /defillama\.com\/chain\/bsc/);
   assert.match(page.innerHTML, /回馈率 不适用/);
 });
 
@@ -202,19 +236,19 @@ test("LDO labels buybacks and can plot negative DAO income", async () => {
   assert.ok(app.strokes.includes("#8799b7"));
 });
 
-test("overview distinguishes ETH fee burns from LDO buybacks and missing data", async () => {
+test("overview distinguishes BNB fee burns from LDO buybacks and missing data", async () => {
   for (const payout of [0, null, 1.23]) {
     const data = snapshot([]);
     data.assets = {
-      eth: {symbol: "ETH", latest: {365: {...summary, fdvPe: 123}}, history: []},
+      bnb: {symbol: "BNB", latest: {365: {...summary, fdvPe: 123}}, history: []},
       ldo: {symbol: "LDO", latest: {365: {...summary, payout30: payout}}, history: []},
     };
     const {page} = await launch("", () => ({json: async () => data}));
-    const eth = page.innerHTML.match(/<tr class="eth">.*?<\/tr>/s)[0];
+    const bnb = page.innerHTML.match(/<tr class="bnb">.*?<\/tr>/s)[0];
     const ldo = page.innerHTML.match(/<tr class="ldo">.*?<\/tr>/s)[0];
-    assert.match(eth, /销毁价值倍数/);
-    assert.match(eth, /不适用/);
-    assert.doesNotMatch(eth, /FDV/);
+    assert.match(bnb, /销毁价值倍数/);
+    assert.match(bnb, /不适用/);
+    assert.doesNotMatch(bnb, /FDV/);
     assert.match(ldo, /回购率 · 一年/);
     assert.equal(ldo.includes("近 30 日无回购"), payout === 0);
     assert.equal(ldo.includes("回购额高于同期 DAO 收入"), payout > 1);
@@ -227,7 +261,7 @@ test("overview orders coins by circulating market cap and reorders on refresh", 
     ldo: {symbol: "LDO", latest: {365: null}, quote: {price: 1, cap: 0}},
     pendle: {symbol: "PENDLE", latest: {365: {...summary, cap: 165e6}}},
     bnb: {symbol: "BNB", latest: {365: {...summary, cap: 58e9}}, quote: {cap: 1}},
-    eth: {symbol: "ETH", latest: {365: null}, quote: {price: 3000, cap: 355e9}},
+    aave: {symbol: "AAVE", latest: {365: null}, quote: {price: 122, cap: 1.36e9}},
     hype: {symbol: "HYPE", latest: {365: {...summary, cap: 14e9}}},
   };
   const app = await launch("", (_url, {method}) => ({json: async () => {
@@ -237,8 +271,8 @@ test("overview orders coins by circulating market cap and reorders on refresh", 
     return data;
   }}));
   const order = () => [...app.page.innerHTML.matchAll(/<tr class="([a-z]+)">/g)].map(match => match[1]);
-  assert.deepEqual(order(), ["eth", "bnb", "hype", "pendle", "ldo"]);
+  assert.deepEqual(order(), ["bnb", "hype", "aave", "pendle", "ldo"]);
   assert.match(app.page.innerHTML, /<th[^>]+aria-sort="descending"[^>]*>价格 \/ 市值/);
   await app.refresh();
-  assert.deepEqual(order(), ["eth", "bnb", "ldo", "hype", "pendle"]);
+  assert.deepEqual(order(), ["bnb", "ldo", "hype", "aave", "pendle"]);
 });
