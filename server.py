@@ -3,6 +3,7 @@ import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
+from functools import partial
 from http import HTTPStatus
 from http.client import HTTPException
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -16,7 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from valuation import ASSETS, DAY, HOLDER_BASIS, mint_rows, series_market, series_revenue, summarize, valid
+from valuation import ASSETS, BURN_ASSETS, DAY, HOLDER_BASIS, mint_rows, series_market, series_revenue, summarize, valid
 
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "web"
@@ -170,9 +171,9 @@ def quarterly_burns():
     return burns
 
 
-def cached_daily(rows):
+def cached_daily(rows, *, allow_negative=False):
     return {date.fromisoformat(row["date"]): row["daily"]
-            for row in rows if valid(row.get("daily")) and row["daily"] >= 0}
+            for row in rows if valid(row.get("daily")) and (allow_negative or row["daily"] >= 0)}
 
 
 def cached_market(rows):
@@ -191,8 +192,9 @@ def refresh_snapshot(previous):
             f"{GECKO}/coins/{gecko}/market_chart?vs_currency=usd&days=365",
             lambda payload: series_market(payload, now.date()),
         )
-        requests[f"{key}:revenue"] = (f"{LLAMA}/{slug}?dataType=dailyRevenue", series_revenue)
-        if key != "bnb":
+        revenue_parser = partial(series_revenue, allow_negative=True) if key == "ldo" else series_revenue
+        requests[f"{key}:revenue"] = (f"{LLAMA}/{slug}?dataType=dailyRevenue", revenue_parser)
+        if key not in BURN_ASSETS:
             requests[f"{key}:holders"] = (f"{LLAMA}/{slug}?dataType=dailyHoldersRevenue", series_revenue)
 
     def fetch(item):
@@ -228,7 +230,8 @@ def refresh_snapshot(previous):
         legacy = old.get("valuationVersion") != VALUATION_VERSION
         history = {} if legacy else {row["date"]: row for row in old_rows}
         market, revenue = (results.get(f"{key}:{name}") for name in ("market", "revenue"))
-        holders = results.get(f"{key}:holders", {} if key == "bnb" else None)
+        optional_holders = key in BURN_ASSETS or key in {"aave", "ldo"}
+        holders = results.get(f"{key}:holders", {} if optional_holders else None)
         if legacy and old_rows:
             # The close and circulating cap can be reused across valuation formulas.
             closes = cached_market(old_rows)
@@ -237,7 +240,7 @@ def refresh_snapshot(previous):
         if market and revenue is not None and holders is not None:
             # Legacy UNI stored protocol revenue where the current formula needs holder revenue.
             if key != "uni" or not legacy:
-                cached = cached_daily(old_rows)
+                cached = cached_daily(old_rows, allow_negative=key == "ldo")
                 if key in HOLDER_BASIS:
                     holders = {**cached, **holders}
                 else:
@@ -274,7 +277,7 @@ def offline_valuations(snapshot):
         rows = data.get("history", [])
         if key not in ASSETS or key == "uni" or data.get("valuationVersion") == VALUATION_VERSION or len(rows) < 365:
             continue
-        daily = cached_daily(rows)
+        daily = cached_daily(rows, allow_negative=key == "ldo")
         if len(daily) < 365:
             continue
         earliest = min(daily) + 364 * DAY
@@ -313,7 +316,7 @@ def public_snapshot(snapshot, offline_history=None):
             "latest": {str(days): summarize(history, quote, days) for days in (365, 0)},
             "history": history, "quote": quote,
         }
-        if key == "bnb":
+        if key in BURN_ASSETS:
             for summary in assets[key]["latest"].values():
                 if summary:
                     summary["fdvPe"] = None

@@ -63,6 +63,8 @@ tbody tr:hover { background: #f5f8fd; }
 .token-mark.bnb { color: #755800; background: #fff0c5; }
 .token-mark.aave { color: #4b478e; background: #e5e4ff; }
 .token-mark.pendle { color: #184ead; background: #d5e5ff; }
+.token-mark.eth { color: #475398; background: #e7eaf7; }
+.token-mark.ldo { color: #00636a; background: #d7f3ef; }
 .symbol { display: block; font-weight: 760; font-size: 16px; letter-spacing: .015em; }
 small { display: block; font-size: 12px; font-weight: 450; color: var(--muted); line-height: 1.45; margin-top: 2px; }
 strong { font-weight: 730; }

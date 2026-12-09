@@ -1,7 +1,7 @@
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
-from valuation import mint_rows, series_market, summarize, weekly_signal
+from valuation import mint_rows, series_market, series_revenue, summarize, weekly_signal
 
 
 def history(start, pe_values):
@@ -13,6 +13,52 @@ def history(start, pe_values):
 
 
 class ValuationTest(unittest.TestCase):
+    def test_eth_uses_a_year_of_mainnet_fee_burns_without_a_payout_rate(self):
+        end = date(2026, 12, 7)
+        burned = {end - timedelta(days=i): 20 for i in range(365)}
+        burned[end] = 30
+        row, = mint_rows("eth", {end: (2, 73100)}, burned, dict.fromkeys(burned, 10), [(end, 2000)])
+        self.assertEqual(row["annual"], 7310)
+        self.assertEqual(row["pe"], 10)
+        self.assertIsNone(row["payout30"])
+        self.assertIsNone(row["payout365"])
+
+    def test_ldo_uses_signed_dao_revenue_and_independent_buybacks(self):
+        end = date(2026, 12, 7)
+        revenue = {
+            end - timedelta(days=i): -50 if i == 0 else 20
+            for i in range(365)
+        }
+        payload = {"totalDataChart": [
+            [int(datetime.combine(day, datetime.min.time(), timezone.utc).timestamp()), value]
+            for day, value in revenue.items()
+        ]}
+        parsed = series_revenue(payload, allow_negative=True)
+        self.assertEqual(parsed[end], -50)
+        self.assertNotIn(end, series_revenue(payload))
+        buybacks = dict.fromkeys(revenue, 0)
+        buybacks[end] = 200
+        row, = mint_rows("ldo", {end: (2, 72300)}, parsed, buybacks, [])
+        self.assertEqual(row["annual"], 7230)
+        self.assertEqual(row["daily"], -50)
+        self.assertEqual(row["pe"], 10)
+        self.assertAlmostEqual(row["payout30"], 200 / 530)
+        self.assertAlmostEqual(row["payout365"], 200 / 7230)
+
+    def test_ldo_nonpositive_revenue_windows_have_no_ratio_or_multiple(self):
+        end = date(2026, 12, 7)
+        market = {end: (2, 70000)}
+        revenue = {end - timedelta(days=i): 20 for i in range(365)}
+        buybacks = dict.fromkeys(revenue, 1)
+        for net in (0, -1):
+            with self.subTest(net=net):
+                revenue[end] = net - 29 * 20
+                row, = mint_rows("ldo", market, revenue, buybacks, [])
+                self.assertIsNone(row["payout30"])
+                self.assertEqual(row["annual"], 335 * 20 + net)
+                revenue[end] = net - 364 * 20
+                self.assertEqual(mint_rows("ldo", market, revenue, buybacks, []), [])
+
     def test_daily_quote_is_next_midnight_without_intraday_points(self):
         quotes = series_market({
             "prices": [[86400000, 2], [90000000, 3], [172800000, 4]],

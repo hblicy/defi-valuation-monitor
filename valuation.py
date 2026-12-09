@@ -6,12 +6,15 @@ DAY = timedelta(days=1)
 UNI_FEE_START = date(2025, 12, 29)
 MIN_RANK_SAMPLES = 30
 HOLDER_BASIS = {"hype", "uni", "pendle"}
+BURN_ASSETS = {"bnb", "eth"}
 ASSETS = {
     "hype": ("HYPE", "Hyperliquid", "hyperliquid", "hyperliquid", "365 日持有人收入"),
     "uni": ("UNI", "Uniswap", "uniswap", "uniswap", "90 日费用销毁年化"),
     "bnb": ("BNB", "BNB Chain", "binancecoin", "bsc", "最近四次 Auto-Burn + 365 日 Gas 销毁"),
     "aave": ("AAVE", "Aave", "aave", "aave", "365 日 DAO 协议收入"),
     "pendle": ("PENDLE", "Pendle Finance", "pendle", "pendle", "365 日持有人收入"),
+    "eth": ("ETH", "Ethereum", "ethereum", "ethereum", "365 日主网基础费与 Blob 费销毁"),
+    "ldo": ("LDO", "Lido DAO", "lido-dao", "lido", "365 日 DAO 回购前收入"),
 }
 
 
@@ -35,14 +38,14 @@ def series_market(payload, today):
     return {day: (prices[day], caps[day]) for day in prices.keys() & caps.keys()}
 
 
-def series_revenue(payload):
+def series_revenue(payload, *, allow_negative=False):
     chart = payload["totalDataChart"]
     if not chart:
         raise ValueError("DefiLlama 日序列为空")
     return {
         datetime.fromtimestamp(stamp, timezone.utc).date(): value
         for stamp, value in chart
-        if valid(value) and value >= 0
+        if valid(value) and (allow_negative or value >= 0)
     }
 
 
@@ -54,7 +57,7 @@ def window_sum(series, end, size):
 def payout_ratio(revenue, holders, end, size):
     collected = window_sum(revenue, end, size)
     returned = window_sum(holders, end, size)
-    if collected and returned is not None:
+    if collected is not None and collected > 0 and returned is not None:
         return returned / collected
     return None
 
@@ -92,8 +95,8 @@ def mint_rows(asset, market, revenue, holders, burns):
             "annual": annual,
             "pe": cap / annual,
             "daily": basis.get(day),
-            "payout30": None if asset == "bnb" else payout_ratio(revenue, holders, day, 30),
-            "payout365": None if asset == "bnb" else payout_ratio(revenue, holders, day, 365),
+            "payout30": None if asset in BURN_ASSETS else payout_ratio(revenue, holders, day, 30),
+            "payout365": None if asset in BURN_ASSETS else payout_ratio(revenue, holders, day, 365),
         }
         if asset == "aave":
             row["annual30"] = annualized(basis, day, 30)

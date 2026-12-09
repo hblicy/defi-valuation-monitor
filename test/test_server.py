@@ -2,7 +2,7 @@ import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.client import BadStatusLine, HTTPResponse, RemoteDisconnected
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -126,6 +126,31 @@ class RefreshSnapshotTest(unittest.TestCase):
         self.assertIsNone(quote["cap"])
         self.assertIsNone(quote["fdv"])
 
+    def test_dao_multiples_update_when_the_buyback_source_fails(self):
+        for key, gecko, slug in (("aave", "aave", "aave"), ("ldo", "lido-dao", "lido")):
+            with self.subTest(asset=key):
+                def fetch(url):
+                    if "dataType=dailyHoldersRevenue" in url:
+                        raise TimeoutError("buybacks unavailable")
+                    payload = self.upstream(url)
+                    if "/coins/markets?" in url:
+                        payload[0]["id"] = gecko
+                    return payload
+
+                assets = {key: (key.upper(), key, gecko, slug, "DAO revenue")}
+                with (patch.dict(server.ASSETS, assets, clear=True),
+                      patch("server.fetch_json", side_effect=fetch),
+                      self.assertLogs("defi-valuation", level="WARNING")):
+                    result, updated = server.refresh_snapshot({"assets": {}})
+
+                self.assertTrue(updated)
+                latest = result["assets"][key]["history"][-1]
+                self.assertEqual(latest["date"], self.day)
+                self.assertEqual(latest["pe"], 10)
+                self.assertIsNone(latest["payout30"])
+                self.assertIsNone(latest["payout365"])
+                self.assertIn(f"{key}:holders", result["errors"])
+
     def test_uni_only_backfills_holder_revenue_from_a_current_cache(self):
         missing_day = self.now - timedelta(days=15)
         old = {**self.old_row, "date": missing_day.date().isoformat(), "daily": 50}
@@ -211,6 +236,86 @@ class RefreshSnapshotTest(unittest.TestCase):
         self.assertTrue(updated)
         self.assertIn("bnb:burn", result["errors"])
         self.assertEqual(result["assets"]["bnb"]["history"], [self.old_row])
+
+
+class NewAssetsRefreshTest(unittest.TestCase):
+    def test_normal_refresh_uses_eth_burns_and_ldo_signed_revenue_and_buybacks(self):
+        now = datetime(2026, 12, 9, tzinfo=timezone.utc)
+        requested = []
+
+        def fetch(url):
+            requested.append(url)
+            if "/coins/markets?" in url:
+                self.assertIn("ids=ethereum,lido-dao", url)
+                return [{
+                    "id": gecko, "current_price": 2, "market_cap": 70000,
+                    "fully_diluted_valuation": 80000, "last_updated": now.isoformat(),
+                    "price_change_percentage_24h": 0,
+                } for gecko in ("ethereum", "lido-dao")]
+            if "/market_chart?" in url:
+                dates = [int((now - timedelta(days=i)).timestamp() * 1000) for i in range(34)]
+                return {"prices": [[day, 2] for day in dates], "market_caps": [[day, 70000] for day in dates]}
+            is_eth = "/ethereum?" in url
+            is_buyback = "dataType=dailyHoldersRevenue" in url
+            self.assertTrue(is_eth or "/lido?" in url, url)
+            self.assertFalse(is_eth and is_buyback, url)
+            return {"totalDataChart": [
+                [int((now - timedelta(days=i)).timestamp()),
+                 (100 if i == 1 else 0) if is_buyback else (-50 if not is_eth and i == 1 else 20)]
+                for i in range(1, 402)
+            ]}
+
+        selected = {key: server.ASSETS[key] for key in ("eth", "ldo")}
+        with patch.dict(server.ASSETS, selected, clear=True), patch("server.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            with patch("server.fetch_json", side_effect=fetch):
+                snapshot, updated = server.refresh_snapshot({"assets": {}})
+            public = server.public_snapshot(snapshot)
+
+            def without_ldo_negative_day(url):
+                payload = fetch(url)
+                if "/lido?dataType=dailyRevenue" in url:
+                    payload["totalDataChart"] = payload["totalDataChart"][1:]
+                return payload
+
+            with patch("server.fetch_json", side_effect=without_ldo_negative_day):
+                recovered, _ = server.refresh_snapshot(snapshot)
+
+        self.assertTrue(updated)
+        self.assertEqual(snapshot["errors"], {})
+        self.assertTrue(any("/lido?dataType=dailyHoldersRevenue" in url for url in requested))
+        eth = public["assets"]["eth"]["latest"]["365"]
+        ldo = public["assets"]["ldo"]["latest"]["365"]
+        self.assertEqual(eth["annual"], 7300)
+        self.assertIsNone(eth["payout30"])
+        self.assertIsNone(eth["fdvPe"])
+        self.assertEqual(ldo["annual"], 7230)
+        self.assertAlmostEqual(ldo["fdvPe"], 80000 / 7230)
+        self.assertAlmostEqual(ldo["payout30"], 100 / 530)
+        self.assertEqual(ldo["date"], "2026-12-08")
+        self.assertGreaterEqual(ldo["samples"], 30)
+        self.assertIsNotNone(ldo["action"])
+        recovered_ldo = recovered["assets"]["ldo"]["history"][-1]
+        self.assertEqual(recovered_ldo["daily"], -50)
+        self.assertEqual(recovered_ldo["annual"], 7230)
+
+    def test_signed_ldo_days_survive_cache_round_trip_and_offline_rebuild(self):
+        end = datetime(2026, 12, 8, tzinfo=timezone.utc).date()
+        rows = [
+            {"date": (end - timedelta(days=i)).isoformat(), "price": 2, "cap": 72300,
+             "annual": 7300, "pe": 72300 / 7300, "daily": -50 if i == 0 else 20}
+            for i in range(364, -1, -1)
+        ]
+        old = {"assets": {"ldo": {"history": rows}}, "errors": {}, "updatedAt": "2026-12-09T00:00:00Z"}
+        with TemporaryDirectory(dir=server.CACHE.parent, suffix=".tmp") as directory:
+            path = Path(directory) / "snapshot.json"
+            server.save_json(path, old)
+            _, loaded = server.load_snapshot(path)
+        days = server.cached_daily(loaded["assets"]["ldo"]["history"], allow_negative=True)
+        self.assertEqual(days[end], -50)
+        rebuilt, = server.offline_valuations(loaded)["ldo"]
+        self.assertEqual(rebuilt["daily"], -50)
+        self.assertEqual(rebuilt["annual"], 7230)
 
 
 class FetchJsonTest(unittest.TestCase):
@@ -459,18 +564,31 @@ class HandlerTest(unittest.TestCase):
             self.assertIsNone(assets["aave"]["latest"][span]["quoteAt"])
 
     def test_cold_start_displays_rebuilt_seed_valuations_without_writing_a_cache(self):
-        with TemporaryDirectory() as directory:
+        end = date(2026, 11, 22)
+        rows = [
+            {"date": (end - timedelta(days=i)).isoformat(), "price": 2, "cap": 73000,
+             "annual": 3650, "pe": 20, "daily": 20}
+            for i in range(364, -1, -1)
+        ]
+        quote = {"at": "2026-11-23T06:00:00Z", "price": 2, "cap": 73000}
+        seed = {
+            "updatedAt": quote["at"], "errors": {},
+            "assets": {key: {"history": rows, "quote": quote} for key in ("hype", "uni", "bnb", "aave", "pendle")},
+        }
+        with TemporaryDirectory(dir=server.CACHE.parent, suffix=".tmp") as directory:
             path = Path(directory)
-            with patch.multiple(server, CACHE=path / "cache-v2.json", LEGACY_CACHE=path / "cache.json"):
+            seed_path = path / "snapshot.json"
+            server.save_json(seed_path, seed)
+            with patch.multiple(server, SEED=seed_path, CACHE=path / "cache-v2.json", LEGACY_CACHE=path / "cache.json"):
                 self.httpd.store = server.Store()
                 status, _, body = self.request("GET", "/api/valuation")
-            self.assertEqual(list(path.iterdir()), [])
+            self.assertEqual(list(path.iterdir()), [seed_path])
         self.assertEqual(status, 200)
         assets = json.loads(body)["assets"]
         for key in ("hype", "bnb", "aave", "pendle"):
             with self.subTest(asset=key):
                 summary = assets[key]["latest"]["365"]
-                self.assertEqual(summary["date"], "2026-11-22")
+                self.assertEqual(summary["date"], end.isoformat())
                 self.assertIsNone(summary["action"])
         self.assertIsNone(assets["uni"]["latest"]["365"])
         self.assertIsNotNone(assets["uni"]["quote"])

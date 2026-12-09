@@ -8,17 +8,19 @@ const source = readFileSync(resolve(__dirname, "../web/app.js"), "utf8");
 const summary = {bands: [1, 2, 3], range: [1, 3], from: "2026-11-01", date: "2026-11-30"};
 const snapshot = (history, errors = {}) => ({
   updatedAt: "2026-12-01T08:16:00Z", errors,
-  assets: {bnb: {symbol: "BNB", latest: {365: summary, 0: summary}, history}},
+  assets: {bnb: {symbol: "BNB", slug: "bsc", latest: {365: summary, 0: summary}, history}},
 });
 const settled = () => new Promise(resolve => setImmediate(resolve));
 
 async function launch(search, response, {blockedStorage = false} = {}) {
-  const labels = [], markers = [], downloaded = [];
+  const labels = [], labelPositions = [], strokes = [], markers = [], downloaded = [];
   const handlers = {}, refresh = {addEventListener(name, callback) { this[name] = callback; }};
   const status = {};
   let clock = 0, tick;
   const context = new Proxy({
-    fillText(text) { labels.push(text); },
+    fillText(text, x) { labels.push(text); labelPositions.push({text, x}); },
+    measureText(text) { return {width: text.length * 8}; },
+    stroke() { strokes.push(this.strokeStyle); },
     arc(...args) { markers.push(args); },
   }, {get: (target, key) => target[key] ?? (() => {})});
   const canvas = {getBoundingClientRect: () => ({width: 720, height: 274}),
@@ -56,7 +58,7 @@ async function launch(search, response, {blockedStorage = false} = {}) {
   });
   await settled();
   return {
-    page, labels, markers, status, downloaded, refresh: refresh.click,
+    page, labels, labelPositions, strokes, markers, status, downloaded, refresh: refresh.click,
     advance(ms) { clock += ms; tick?.(); },
     click(attribute, value) {
       const button = {hasAttribute: name => name === attribute, getAttribute: () => value};
@@ -175,4 +177,46 @@ test("the quote-only row formats a nonpositive circulating cap as missing", asyn
   assert.match(page.innerHTML, /\$3\.91/);
   assert.match(page.innerHTML, /— · 报价/);
   assert.doesNotMatch(page.innerHTML, /\$0\.00/);
+});
+
+test("ETH shows a chain burn multiple and links to the chain data", async () => {
+  const data = snapshot([]);
+  data.assets = {eth: {symbol: "ETH", slug: "ethereum", latest: {365: summary},
+    history: [{date: summary.date, pe: 200}]}};
+  const {page} = await launch("?asset=eth", () => ({json: async () => data}));
+  assert.match(page.innerHTML, /销毁价值倍数/);
+  assert.match(page.innerHTML, /defillama\.com\/chain\/ethereum/);
+  assert.match(page.innerHTML, /回馈率 不适用/);
+});
+
+test("LDO labels buybacks and can plot negative DAO income", async () => {
+  const data = snapshot([]);
+  data.assets = {ldo: {symbol: "LDO", slug: "lido", latest: {365: {...summary, payout30: 1.23}},
+    history: [{date: "2026-11-29", pe: 4, daily: -123450}, {date: summary.date, pe: 5, daily: 50000}]}};
+  const app = await launch("?asset=ldo", () => ({json: async () => data}));
+  assert.match(app.page.innerHTML, /近 30 日回购率 123\.0% · 回购额高于同期 DAO 收入/);
+  app.click("data-metric", "daily");
+  const negatives = app.labelPositions.filter(({text}) => text.startsWith("-$"));
+  assert.ok(negatives.length);
+  assert.ok(negatives.every(({text, x}) => x >= text.length * 8));
+  assert.ok(app.strokes.includes("#8799b7"));
+});
+
+test("overview distinguishes ETH fee burns from LDO buybacks and missing data", async () => {
+  for (const payout of [0, null, 1.23]) {
+    const data = snapshot([]);
+    data.assets = {
+      eth: {symbol: "ETH", latest: {365: {...summary, fdvPe: 123}}, history: []},
+      ldo: {symbol: "LDO", latest: {365: {...summary, payout30: payout}}, history: []},
+    };
+    const {page} = await launch("", () => ({json: async () => data}));
+    const eth = page.innerHTML.match(/<tr class="eth">.*?<\/tr>/s)[0];
+    const ldo = page.innerHTML.match(/<tr class="ldo">.*?<\/tr>/s)[0];
+    assert.match(eth, /销毁价值倍数/);
+    assert.match(eth, /不适用/);
+    assert.doesNotMatch(eth, /FDV/);
+    assert.match(ldo, /回购率 · 一年/);
+    assert.equal(ldo.includes("近 30 日无回购"), payout === 0);
+    assert.equal(ldo.includes("回购额高于同期 DAO 收入"), payout > 1);
+  }
 });

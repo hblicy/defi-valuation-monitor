@@ -1,6 +1,6 @@
 # 链上估值
 
-HYPE、UNI、BNB、AAVE、PENDLE 的协议估值总览，支持近一年／全部分位、币种详情、历史图表和 CSV 导出。
+HYPE、UNI、BNB、AAVE、PENDLE、ETH、LDO 的协议估值总览，支持近一年／全部分位、币种详情、历史图表和 CSV 导出。
 
 ## 本地运行
 
@@ -16,13 +16,19 @@ python -B server.py
 
 分位、P20/P50/P80、信号、图表和 CSV 都基于同一口径的历史倍数。选定区间内少于 30 个有效日时，只展示当前倍数及已有数据。CSV 导出范围跟随详情图表，AAVE 另含 30 日和 90 日年化收入。
 
+ETH 和 LDO 的估值历史在首次联网刷新时生成。
+
+CoinGecko 的报价与日线请求会间隔发送，刷新通常需要十几秒，遇到上游限流重试时会更久。
+
 ## 数据口径
 
 - HYPE 和 PENDLE 使用 DefiLlama 的近 365 日持有人收入（`dailyHoldersRevenue`）。PENDLE 历史沿用数据源对各阶段持有人回馈的归类。
 - UNI 使用 DefiLlama 的持有人收入，按连续 90 日费用销毁价值乘 `365 / 90` 年化。窗口从 2025-12-29 费用开关生效后开始。数据源的费用销毁口径排除一次性金库销毁。
 - BNB 是销毁价值倍数，分母为最近四笔已完成的季度 Auto-Burn 折合美元，加近 365 日的 BEP-95 Gas 销毁。季度销毁估值沿用 BNBBurn 季度中位价，发生日取链上 UTC 日期。超过 110 天无新季度销毁时提示更新记录。新季度销毁发生后更新 `bnb-burns.json`。
 - AAVE 主倍数使用近 365 日 DAO 协议收入（`dailyRevenue`）。详情提供 30 日与 90 日年化收入作为对照。回馈率使用 `dailyHoldersRevenue` 除以同窗口协议收入。
-- 流通倍数优先使用 CoinGecko 实时报价中的流通市值。若实时报价缺少有效市值，按收盘时的隐含流通供应量与实时价格估算。FDV 倍数使用 CoinGecko 的完全稀释估值。
+- ETH 使用 DefiLlama 的近 365 日主网实际销毁额（`dailyRevenue`），包括基础费和 Blob 费。回馈率不适用。[DefiLlama 的 Ethereum 数据口径](https://github.com/DefiLlama/dimension-adapters/blob/master/fees/ethereum/index.ts)
+- LDO 使用近 365 日 Lido DAO 回购前收入（`dailyRevenue`），计入运营商分成和返利扣减后的每日净额。回购率使用同期实际 LDO 回购额（`dailyHoldersRevenue`）除以该期间的回购前收入。[DefiLlama 的 Lido 数据口径](https://github.com/DefiLlama/dimension-adapters/blob/master/fees/lido.ts)
+- 流通倍数优先使用 CoinGecko 实时报价中的流通市值。若实时报价缺少有效市值，按收盘时的隐含流通供应量与实时价格估算。适用的 FDV 倍数使用 CoinGecko 的完全稀释估值。
 - 30 日涨跌幅以最近收盘数据日往前第 30 天为基准。该日缺失时使用第 31 或 32 天最近的有效记录，再早时显示 `—`。
 
 数据来源见 [CoinGecko 日线接口](https://docs.coingecko.com/reference/coins-id-market-chart)、[DefiLlama API](https://api-docs.defillama.com/)、[Pendle 文档](https://docs.pendle.finance/pendle-v2/ProtocolMechanics/Mechanisms/sPENDLE)、[Uniswap 费用开关执行记录](https://gov.uniswap.org/t/executed-unification-proposal/25881)、[BNB Chain 销毁追踪](https://www.bnbchain.org/en/blog/tracking-bnb-burn)、[BNBBurn 季度接口](https://www.bnbburn.info/api/getQuarterBurns) 和 [Aave 暂停回购提案](https://governance.aave.com/t/arfc-pause-aave-buybacks/24686)。

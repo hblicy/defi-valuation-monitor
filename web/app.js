@@ -11,14 +11,17 @@
   const quoteTime = new Intl.DateTimeFormat("zh-CN", {
     timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
   });
-  const chartLabels = {
-    pe: assetId === "bnb" ? "销毁价值倍数" : "流通估值倍数", price: "价格",
-    daily: assetId === "bnb" ? "每日 Gas 销毁" : "每日估值收入",
-  };
+  const burnAssets = new Set(["bnb", "eth"]);
+  const chartLabels = {pe: "流通估值倍数", price: "价格", daily: "每日估值收入"};
+  if (burnAssets.has(assetId)) {
+    chartLabels.pe = "销毁价值倍数";
+    chartLabels.daily = assetId === "bnb" ? "每日 Gas 销毁" : "每日主网费用销毁";
+  }
   const rankPeriods = [[365, "近一年"], [0, "全部"]];
   const chartPeriods = [[30, "30 日"], [90, "90 日"], [365, "一年"], [0, "全部"]];
   const dayMs = 86400000;
   const waitText = "正在读取估值数据…";
+  const buybacksAboveRevenue = "回购额高于同期 DAO 收入";
 
   let snapshot;
   let range = 365;
@@ -60,6 +63,7 @@
 
   function money(value) {
     if (!Number.isFinite(value)) return "—";
+    if (value < 0) return `-${money(-value)}`;
     if (value >= 1e9) return `$${num(value / 1e9)}B`;
     if (value >= 1e6) return `$${num(value / 1e6)}M`;
     if (value >= 1e3) return `$${num(value / 1e3)}K`;
@@ -91,10 +95,12 @@
   }
 
   function payout(id, summary) {
-    if (id === "bnb") return "不适用";
-    const zeroPayout = id === "aave" ? "近 30 日无回购" : "近 30 日无回馈";
+    if (burnAssets.has(id)) return "不适用";
+    const zeroPayout = id === "aave" || id === "ldo" ? "近 30 日无回购" : "近 30 日无回馈";
+    const type = id === "ldo" ? "回购率 · " : "";
+    const highBuybacks = id === "ldo" && (summary.payout30 > 1 || summary.payout365 > 1);
     return `<strong>${pct(summary.payout30)}</strong>${summary.payout30 === 0 ? `<span class="tag pause">${zeroPayout}</span>` : ""}
-      <small>一年 ${pct(summary.payout365)}</small>`;
+      <small>${type}一年 ${pct(summary.payout365)}</small>${highBuybacks ? `<small>${buybacksAboveRevenue}</small>` : ""}`;
   }
 
   function secondsRemaining() {
@@ -139,11 +145,12 @@
       `—<small>${summary.samples ?? 0} 个有效日</small>`;
     const quoteNote = summary.quoteAt ? "报价" : "收盘";
     const quotedAt = dateTime(quoteTime, summary.quoteAt);
+    const burns = burnAssets.has(id);
     return `<tr class="${id}">
       <td>${link}</td>
       <td><strong class="value-main">${price(summary.price)}</strong><small>${money(summary.cap)} · 24h ${delta(summary.change24)}</small>
         <small>收盘 ${price(summary.close)} · 30 日 ${delta(summary.price30)}</small></td>
-      <td><strong class="value-main">${pe(summary.pe)}</strong><small>${id === "bnb" ? "销毁价值倍数 · " : ""}收盘 ${pe(summary.closePe)}${id === "bnb" ? "" : ` · FDV ${pe(summary.fdvPe)}`}</small>
+      <td><strong class="value-main">${pe(summary.pe)}</strong><small>${burns ? "销毁价值倍数 · " : ""}收盘 ${pe(summary.closePe)}${burns ? "" : ` · FDV ${pe(summary.fdvPe)}`}</small>
         <small>30 日 ${delta(summary.pe30)}</small></td>
       <td>${rank}</td>
       <td>${signal(summary)}</td>
@@ -182,13 +189,16 @@
       <div class="intro"><div class="detail-title">${tokenMark(assetId, asset.symbol)}<h1>${esc(asset.symbol)} 估值</h1></div>
       <p>${esc(asset.name)} · ${esc(asset.basis)}</p></div>`;
     if (!summary) return `${heading}${controls}<p class="empty panel">暂无完整估值数据</p>`;
-    const sourcePath = assetId === "bnb" ? "chain/bsc" : `protocol/${asset.slug}`;
+    const burns = burnAssets.has(assetId);
+    const sourcePath = `${burns ? "chain" : "protocol"}/${asset.slug}`;
     const chartPeriod = chartPeriods.find(([days]) => days === chartRange)[1];
     const rank = Number.isFinite(summary.rank) ? `${num(summary.rank, 1)}%` : "—";
-    const payoutNote = `近 30 日回馈率 ${assetId === "bnb" ? "不适用" : pct(summary.payout30)}`;
+    const payoutLabel = assetId === "ldo" ? "回购率" : "回馈率";
+    const highBuybacks = assetId === "ldo" && summary.payout30 > 1;
+    const payoutNote = `近 30 日${payoutLabel} ${burns ? "不适用" : pct(summary.payout30)}${highBuybacks ? ` · ${buybacksAboveRevenue}` : ""}`;
     const denominatorNote = assetId === "aave" ?
       `90 日年化 ${money(summary.annual90)} · 30 日年化 ${money(summary.annual30)} · ${payoutNote}` : payoutNote;
-    const closeNote = `收盘 ${pe(summary.closePe)}${assetId === "bnb" ? "" : ` · FDV 倍数 ${pe(summary.fdvPe)}`}`;
+    const closeNote = `收盘 ${pe(summary.closePe)}${burns ? "" : ` · FDV 倍数 ${pe(summary.fdvPe)}`}`;
     return `${heading}${controls}
       <section class="panel detail-grid" aria-label="当前估值">
         ${detailStat(chartLabels.pe, pe(summary.pe), closeNote)}
@@ -250,32 +260,41 @@
       canvas.width = Math.round(width * scale);
       canvas.height = Math.round(height * scale);
       context.scale(scale, scale);
-      const bounds = {left: 69, top: 17, right: width - 23, bottom: height - 30};
       const dates = values.map(row => Date.parse(row.date));
       const start = dates[0];
       const dateSpan = dates.at(-1) - start;
       const amounts = values.map(row => row[chartMetric]).concat(bands);
       const lo = Math.min(...amounts);
       const hi = Math.max(...amounts);
-      const padding = (hi - lo || hi || 1) * 0.08;
-      const min = Math.max(0, lo - padding);
+      const padding = (hi - lo || Math.abs(hi) || 1) * 0.08;
+      const min = lo < 0 ? lo - padding : Math.max(0, lo - padding);
       const max = hi + padding;
+      const levels = Array.from({length: 5}, (_, index) => min + index / 4 * (max - min));
+      const axisLabels = levels.map(display);
+      context.font = "12px Segoe UI, sans-serif";
+      const labelWidth = Math.max(...axisLabels.map(label => context.measureText(label).width));
+      const bounds = {left: Math.max(69, Math.ceil(labelWidth) + 12), top: 17, right: width - 23, bottom: height - 30};
       const x = stamp => dateSpan ? bounds.left + (stamp - start) / dateSpan * (bounds.right - bounds.left)
         : (bounds.left + bounds.right) / 2;
       const y = value => bounds.bottom - (value - min) / (max - min) * (bounds.bottom - bounds.top);
 
-      context.font = "12px Segoe UI, sans-serif";
       context.textAlign = "right";
       context.fillStyle = "#52617a";
-      for (let tick = 0; tick <= 4; tick += 1) {
-        const label = min + tick / 4 * (max - min);
-        const heightAt = y(label);
+      levels.forEach((level, index) => {
+        const heightAt = y(level);
         context.strokeStyle = "#e7edf6";
         context.beginPath();
         context.moveTo(bounds.left, heightAt);
         context.lineTo(bounds.right, heightAt);
         context.stroke();
-        context.fillText(display(label), bounds.left - 8, heightAt + 4);
+        context.fillText(axisLabels[index], bounds.left - 8, heightAt + 4);
+      });
+      if (lo < 0 && hi > 0) {
+        context.strokeStyle = "#8799b7";
+        context.beginPath();
+        context.moveTo(bounds.left, y(0));
+        context.lineTo(bounds.right, y(0));
+        context.stroke();
       }
       const ticks = Math.min(width < 540 ? 2 : 4, dateSpan / dayMs);
       context.textAlign = "center";
